@@ -3285,6 +3285,152 @@ Give 3-4 specific, actionable improvement tips in simple language. Be encouragin
   </div>
 
 </div>
+<style>
+  .mode-tab { font-size: 0.78rem; padding: 0.6rem 0.3rem; }
+  .pq-card { background: var(--card2); border: 1px solid var(--border); border-radius: 16px; padding: 0.9rem; margin-bottom: 0.9rem; position: relative; }
+  .pq-card img { width: 100%; max-height: 220px; object-fit: contain; border-radius: 12px; background: #00000040; display: block; margin-bottom: 0.7rem; }
+  .pq-card input { margin-bottom: 0.5rem; font-size: 16px; }
+  .pq-remove { position: absolute; top: 8px; right: 8px; background: #ef4444dd; color: #fff; border: none; border-radius: 50%; width: 28px; height: 28px; font-weight: 900; cursor: pointer; }
+  .pq-num { font-size: 0.75rem; font-weight: 900; color: var(--accent3); margin-bottom: 0.4rem; text-transform: uppercase; letter-spacing: 0.06em; }
+  #q-image { display: none; width: 100%; max-height: 300px; object-fit: contain; border-radius: 14px; background: #00000040; margin-bottom: 1rem; cursor: zoom-in; }
+  #q-image.pq-zoom { position: fixed; inset: 0; z-index: 10000; width: 100%; height: 100%; max-height: none; border-radius: 0; background: #000000ee; cursor: zoom-out; margin: 0; padding: 1rem; }
+</style>
 
+<script>
+(function () {
+  let photoItems = [];
+  const MAX_PHOTOS = 10;
+  const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+
+  // Tab button
+  const tabBtn = document.createElement('button');
+  tabBtn.className = 'mode-tab';
+  tabBtn.id = 'tab-photo';
+  tabBtn.textContent = '🖼️ Photo Quiz';
+  tabBtn.onclick = () => switchMode('photo');
+  document.querySelector('.mode-tabs').appendChild(tabBtn);
+
+  // Photo mode panel
+  const panel = document.createElement('div');
+  panel.id = 'mode-photo';
+  panel.style.display = 'none';
+  panel.innerHTML = `
+    <label>🖼️ Photos Add Karo</label>
+    <div class="image-upload-section">
+      <div class="image-upload-hint">Har photo ke saath question dikhega. Bachha photo dekh ke answer dega. Question aur answer khud likh sakte ho — ya khali chhod do, AI photo dekh ke khud simple question bana dega.</div>
+      <div class="image-btn-row">
+        <button type="button" class="btn btn-camera" onclick="document.getElementById('pq-camera').click()">📸 Photo Kheencho</button>
+        <button type="button" class="btn btn-gallery" onclick="document.getElementById('pq-gallery').click()">🖼️ Gallery se Chuno</button>
+      </div>
+      <input type="file" id="pq-camera" accept="image/*" capture="environment" style="display:none">
+      <input type="file" id="pq-gallery" accept="image/*" multiple style="display:none">
+    </div>
+    <div id="pq-list"></div>`;
+  document.getElementById('mode-paste').after(panel);
+
+  function renderList() {
+    document.getElementById('pq-list').innerHTML = photoItems.map((p, i) => `
+      <div class="pq-card">
+        <button class="pq-remove" onclick="pqRemove(${i})">✕</button>
+        <div class="pq-num">Photo ${i + 1}</div>
+        <img src="${p.dataUrl}" alt="photo ${i + 1}">
+        <input type="text" placeholder="Question (khali = AI banayega)" value="${esc(p.question)}" oninput="pqSet(${i},'question',this.value)">
+        <input type="text" placeholder="Sahi answer (khali = AI decide karega)" value="${esc(p.answer)}" oninput="pqSet(${i},'answer',this.value)">
+      </div>`).join('');
+  }
+  window.pqSet = (i, k, v) => { if (photoItems[i]) photoItems[i][k] = v; };
+  window.pqRemove = i => { photoItems.splice(i, 1); renderList(); };
+
+  function addFiles(input) {
+    Array.from(input.files || []).forEach(file => {
+      if (photoItems.length >= MAX_PHOTOS || !file.type.startsWith('image/')) return;
+      compressImageFile(file).then(img => {
+        photoItems.push({ ...img, question: '', answer: '' });
+        renderList();
+      }).catch(() => showToast('❌ Photo process nahi ho payi'));
+    });
+    input.value = '';
+  }
+  document.getElementById('pq-camera').onchange = e => addFiles(e.target);
+  document.getElementById('pq-gallery').onchange = e => addFiles(e.target);
+
+  // Image inside quiz question card
+  const qImg = document.createElement('img');
+  qImg.id = 'q-image';
+  qImg.alt = 'question photo';
+  qImg.onclick = () => qImg.classList.toggle('pq-zoom');
+  document.getElementById('q-display-text').before(qImg);
+
+  // Override switchMode
+  const origSwitch = switchMode;
+  window.switchMode = function (mode) {
+    origSwitch(mode);
+    panel.style.display = mode === 'photo' ? 'block' : 'none';
+    tabBtn.classList.toggle('active', mode === 'photo');
+    if (mode === 'photo') document.getElementById('start-btn').textContent = '🖼️ Start Photo Quiz';
+  };
+
+  // Override renderQuestion: photo dikhao
+  const origRender = renderQuestion;
+  window.renderQuestion = function () {
+    origRender();
+    const q = questions[currentQ];
+    qImg.classList.remove('pq-zoom');
+    if (q && q.image) { qImg.src = q.image; qImg.style.display = 'block'; }
+    else { qImg.style.display = 'none'; }
+  };
+
+  // AI: photo se question / answer banao
+  async function aiForPhoto(p) {
+    const given = p.question.trim();
+    const prompt = `You are a kind primary-school teacher. Look at this photo carefully.
+${given
+  ? `The teacher already wrote this question: "${given}". Give the correct SHORT answer to it based on the photo.`
+  : `Create ONE simple question for a young child (age 6-9) about what is clearly visible in this photo (e.g. object, animal, colour, number, shape, letter).`}
+Use very simple, short, friendly words. Write in the same language as the text in the photo or the question (if no text, use simple English).
+Return ONLY JSON, no markdown: {"question": "...", "answer": "..."}`;
+    const raw = await geminiCallMultimodal(
+      [{ inlineData: { mimeType: p.mimeType, data: p.base64 } }, { text: prompt }], 0.4);
+    const o = JSON.parse(raw.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim());
+    return { question: given || o.question, answer: o.answer };
+  }
+
+  // Override startQuiz (sirf photo mode ke liye)
+  const origStart = startQuiz;
+  window.startQuiz = async function () {
+    if (currentMode !== 'photo') return origStart();
+
+    const key = document.getElementById('api-key').value.trim();
+    const errEl = document.getElementById('api-error');
+    const btn = document.getElementById('start-btn');
+    if (photoItems.length === 0) { showToast('📷 Pehle kam se kam ek photo lagao!'); return; }
+    if (!key) { errEl.style.display = 'block'; return; }
+    errEl.style.display = 'none';
+    apiKey = key;
+
+    btn.innerHTML = '<span class="spinner"></span> Photos taiyaar ho rahi hain...';
+    btn.disabled = true;
+
+    try {
+      questions = await Promise.all(photoItems.map(async (p, i) => {
+        let q = p.question.trim(), a = p.answer.trim();
+        if (!q || !a) { const g = await aiForPhoto(p); q = g.question; a = a || g.answer; }
+        return { id: i + 1, question: q, type: 'short', marks: 1, options: null, answer: a, topic: 'Photo Quiz', image: p.dataUrl };
+      }));
+
+      totalMaxScore = questions.reduce((s, q) => s + (q.marks || 1), 0);
+      totalScore = 0; currentQ = 0; results = []; rewardClaimed = false;
+      currentRewardAmount = parseInt(document.getElementById('reward-amount').value) || 10;
+      showScreen('quiz-screen');
+      document.getElementById('q-total').textContent = questions.length;
+      renderQuestion();
+    } catch (e) {
+      alert('Error: ' + e.message + '\n\nAPI key check karo aur dubara try karo.');
+    }
+    btn.innerHTML = '🖼️ Start Photo Quiz';
+    btn.disabled = false;
+  };
+})();
+</script>
 </body>
 </html>
