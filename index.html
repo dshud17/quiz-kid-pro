@@ -3532,5 +3532,310 @@ Return ONLY a JSON array containing ALL questions on the page.`;
   };
 })();
 </script>
+  <!-- ===== CLEVER KID ADD-ON: English Writing Tutor + Rewards ===== -->
+<style>
+  .wt-bar{height:8px;border-radius:50px;background:var(--border);overflow:hidden;margin-top:.25rem}
+  .wt-bar>div{height:100%;background:linear-gradient(90deg,var(--accent),var(--accent3))}
+  .wt-box{background:var(--card2);border:1px solid var(--border);border-radius:14px;padding:.9rem 1rem;margin-bottom:.8rem;font-size:.9rem;line-height:1.6}
+  .wt-box h4{font-size:.8rem;color:#c4b5fd;text-transform:uppercase;letter-spacing:.05em;margin-bottom:.3rem}
+  .wt-row{display:flex;gap:.6rem;flex-wrap:wrap;margin:.8rem 0}
+  .wt-row .btn{flex:1;min-width:130px;padding:.8rem}
+  .wt-note{font-size:.75rem;color:var(--muted);font-weight:700;line-height:1.5}
+  .wt-fix{color:#6ee7b7}.wt-bad{color:#fca5a5;text-decoration:line-through}
+</style>
+
+<div class="screen" id="wt-screen" style="flex-direction:column;align-items:center;padding:1.5rem 1rem;overflow-y:auto;background:var(--bg)">
+  <div class="wallet-card" id="wt-body"></div>
+</div>
+
+<script>
+(function () {
+  // ---------- helpers ----------
+  const L = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
+  const S = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const $ = id => document.getElementById(id);
+  const todayStr = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+  const dayDiff = (a, b) => Math.round((new Date(b + 'T12:00') - new Date(a + 'T12:00')) / 864e5);
+  const words = t => t.trim().split(/\s+/).filter(Boolean).length;
+  const r2 = n => Math.round(n * 100) / 100;
+  const clamp = (v, m) => Math.max(0, Math.min(m, Number(v) || 0));
+  const parseJSON = raw => { const c = raw.replace(/```json|```/g, '').trim(); const i = Math.min(...['[', '{'].map(x => c.indexOf(x)).filter(x => x >= 0)); const j = Math.max(c.lastIndexOf(']'), c.lastIndexOf('}')); return JSON.parse(c.slice(i, j + 1)); };
+
+  // ---------- persistent state ----------
+  const defState = { pin: '1234', budget: 20, spent: {}, last: null, streak: 0 };
+  const st = () => Object.assign({}, defState, L('ct_state', {}));
+  const saveSt = s => S('ct_state', s);
+  const attempts = () => L('ct_attempts', []);           // LEARNING SCORE ledger
+  // REWARD ledger = existing wallet history (loadWallet/addTransaction)
+
+  function missedDays() { const s = st(); return s.last ? Math.max(0, dayDiff(s.last, todayStr()) - 1) : 0; }
+  function consistency() { return Math.max(0, 100 - missedDays()); }   // 1 missed day = 1%, 2 = 2% ...
+  function markPractice() {
+    const s = st(), t = todayStr();
+    if (s.last === t) return;
+    s.streak = (s.last && dayDiff(s.last, t) === 1) ? s.streak + 1 : 1;
+    s.last = t; saveSt(s);   // penalty resets because missed days are counted from s.last
+  }
+  const remainingBudget = () => { const s = st(); return Math.max(0, s.budget - (s.spent[todayStr()] || 0)); };
+  const tier = pct => pct >= 85 ? 10 : pct >= 80 ? 6 : 0;
+
+  // ---------- UI shell: title, tab, panel ----------
+  document.title = 'Clever Kid ✨';
+  document.querySelector('.app-title').textContent = '🎓 Clever Kid';
+  document.querySelector('.app-subtitle').textContent = 'Likho • Seekho • Kamao • Invest karo';
+
+  const tab = document.createElement('button');
+  tab.className = 'mode-tab'; tab.id = 'tab-tutor'; tab.textContent = '✍️ Writing Tutor';
+  tab.onclick = () => switchMode('tutor');
+  document.querySelector('.mode-tabs').prepend(tab);
+
+  const panel = document.createElement('div');
+  panel.id = 'mode-tutor'; panel.style.display = 'none';
+  panel.innerHTML = `
+    <div id="wt-dash"></div>
+    <label>📖 Text (chapter / story / article)</label>
+    <textarea id="wt-text" placeholder="Yahan text paste karo — AI isi se questions banayega..."></textarea>
+    <label>❓ Kitne questions?</label>
+    <input type="number" id="wt-n" value="3" min="1" max="10" style="max-width:120px">
+    <div class="wt-row">
+      <button class="btn btn-secondary" onclick="wtProgress()">📈 Progress</button>
+      <button class="btn btn-secondary" onclick="wtParent()">👨‍👩‍👧 Parent</button>
+    </div>`;
+  $('mode-paste').after(panel);
+
+  function dash() {
+    const s = st(), w = loadWallet(), c = consistency(), m = missedDays();
+    $('wt-dash').innerHTML = `
+      <div class="history-summary-row">
+        <div class="hsummary-box"><div class="hs-val">🔥${s.streak}</div><div class="hs-lbl">Streak</div></div>
+        <div class="hsummary-box"><div class="hs-val">${c}%</div><div class="hs-lbl">Consistency</div></div>
+        <div class="hsummary-box"><div class="hs-val">₹${r2(w.cash + w.invested)}</div><div class="hs-lbl">Total Earnings</div></div>
+      </div>
+      <p class="wt-note" style="margin:-.4rem 0 1rem">${m > 0 ? `⚠️ ${m} din practice miss hui → Consistency −${m}%. Aaj likho, reset ho jayega! (Kamaye paise kabhi nahi katte.)` : '✅ Aaj ke liye on track!'} | Aaj ka reward budget bacha: ₹${remainingBudget()}</p>`;
+  }
+
+  // ---------- hook into existing mode switching / start ----------
+  const prevSwitch = window.switchMode;
+  window.switchMode = function (m) {
+    prevSwitch(m);
+    panel.style.display = m === 'tutor' ? 'block' : 'none';
+    tab.classList.toggle('active', m === 'tutor');
+    if (m === 'tutor') { $('start-btn').textContent = '✍️ Start Writing Practice'; dash(); }
+  };
+  const prevRestart = window.restartQuiz;
+  window.restartQuiz = function () { prevRestart(); if (currentMode === 'tutor') { $('start-btn').textContent = '✍️ Start Writing Practice'; dash(); } };
+  const prevStart = window.startQuiz;
+  window.startQuiz = function () { return currentMode === 'tutor' ? wtStart() : prevStart.apply(this, arguments); };
+
+  // ---------- wallet: compounding virtual growth + reinvest + disclaimer ----------
+  window.autoProcessWeeklyReturns = function (w) {
+    if (!w.lastReturnDate || w.invested <= 0) return false;
+    const last = new Date(w.lastReturnDate), wk = 7 * 864e5, n = Math.floor((Date.now() - last) / wk);
+    if (n <= 0) return false;
+    const before = w.invested;
+    for (let i = 0; i < n; i++) w.invested = r2(w.invested * 1.1);
+    const g = r2(w.invested - before);
+    w.lastReturnDate = new Date(+last + n * wk).toISOString();
+    saveWallet(w);
+    addTransaction('return', `Virtual weekly growth (${n}w × 10%, compounded)`, g);
+    return g;
+  };
+  const prevToast = window.showToast;
+  window.showToast = (m, d) => prevToast(String(m).replace('Auto Return mila! +', 'Virtual growth! +').replace(' Cash mein!', ' invested mein add!'), d);
+
+  const wbox = document.querySelector('.weekly-return-box');
+  wbox.querySelector('h4').textContent = '📅 Weekly Growth (10%, compounding — virtual)';
+  wbox.querySelector('p').innerHTML = 'Invested amount par har 7 din mein 10% jud jaata hai aur agle hafte usi par growth hoti hai.<br>Next growth: <strong id="next-return-date">-</strong> | Expected: <strong id="expected-return">₹0</strong>';
+  wbox.insertAdjacentHTML('afterend', `
+    <div class="wt-box" style="border-color:#f59e0b55">⚠️ <strong>Yeh sirf app ke andar ek virtual simulation hai.</strong> Yeh asli investment, guaranteed return ya financial advice nahi hai. Asli cash payout parents control karte hain.</div>
+    <div class="withdraw-section"><h4>🔁 Cash se Invest (Reinvest)</h4>
+      <div class="withdraw-row"><label>Kitna?</label><input type="number" id="reinvest-amount" placeholder="₹ amount" min="1">
+      <button class="btn btn-invest" onclick="wtCashToInvest()" style="padding:.6rem 1rem">Invest</button></div></div>`);
+
+  window.wtCashToInvest = function () {
+    const a = parseFloat($('reinvest-amount').value), w = loadWallet();
+    if (!a || a <= 0) return showToast('❌ Sahi amount daalo!');
+    if (a > w.cash) return showToast('❌ Cash mein sirf ₹' + w.cash.toFixed(2) + ' hai!');
+    if (w.invested <= 0) w.lastReturnDate = new Date().toISOString();
+    w.cash = r2(w.cash - a); w.invested = r2(w.invested + a); saveWallet(w);
+    addTransaction('invest', `₹${a} cash se reinvest kiya (virtual)`, a);
+    $('reinvest-amount').value = ''; renderWallet(); updateMiniWallet(); showToast('📈 Invest ho gaya (virtual)!');
+  };
+
+  // ---------- session ----------
+  let ses = null, pinOK = false;
+  const body = html => { $('wt-body').innerHTML = html; showScreen('wt-screen'); window.scrollTo(0, 0); };
+  const home = () => `<button class="btn wallet-back-btn" onclick="wtHome()">🏠 Home</button>`;
+  window.wtHome = () => { showScreen('setup-screen'); switchMode('tutor'); updateMiniWallet(); };
+
+  async function wtStart() {
+    const key = $('api-key').value.trim(), text = $('wt-text').value.trim(), n = Math.max(1, Math.min(10, parseInt($('wt-n').value) || 3));
+    if (!key) { $('api-error').style.display = 'block'; return; }
+    $('api-error').style.display = 'none'; apiKey = key;
+    if (text.length < 100) return showToast('📖 Pehle thoda lamba text paste karo!');
+    const btn = $('start-btn'); btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Questions ban rahe hain...';
+    try {
+      const raw = await geminiCall(`You are a kind English teacher. From ONLY the text below, write exactly ${n} questions for a child: mix factual questions (what/who/when) and conceptual ones (why/how/explain in your own words). Each must be answerable in 50-75 words, in simple English. Return ONLY a JSON array of ${n} strings.\n\nTEXT:\n${text.slice(0, 8000)}`, 0.5);
+      const qs = parseJSON(raw).map(q => typeof q === 'string' ? q : (q.question || '')).filter(Boolean);
+      if (!qs.length) throw new Error('Questions nahi bane, dobara try karo.');
+      ses = { text, qs, idx: 0, evals: [], attempt: 1, best: 0, done: false, claimed: false };
+      renderWrite();
+    } catch (e) { alert('Error: ' + e.message); }
+    btn.disabled = false; btn.innerHTML = '✍️ Start Writing Practice';
+  }
+
+  function renderWrite(prefill) {
+    const i = ses.idx, n = ses.qs.length;
+    body(`<div class="wallet-title" style="font-size:1.3rem">✍️ Writing Room</div>
+      <p class="wallet-subtitle">Attempt ${ses.attempt} • Question ${i + 1}/${n}</p>
+      <div class="wt-bar"><div style="width:${(i / n) * 100}%"></div></div>
+      <div class="wt-box" style="margin-top:1rem"><h4>Question</h4><div style="font-weight:700;font-size:1.05rem">${esc(ses.qs[i])}</div></div>
+      <textarea id="wt-ans" class="answer-input long-input" placeholder="Apne words mein likho (50–75 words)..." oninput="wtCount();this.style.height='auto';this.style.height=this.scrollHeight+'px'">${esc(prefill || '')}</textarea>
+      <div class="wt-note" id="wt-wc" style="margin:-.8rem 0 1rem">0 words • target 50–75</div>
+      ${ses.attempt > 1 ? '<p class="wt-note" style="margin-bottom:1rem">💡 Pichhle sample answers sirf seekhne ke liye the — copy mat karo, apne words mein likho!</p>' : ''}
+      <button class="btn btn-primary" id="wt-sub" onclick="wtSubmit()">✅ Submit Answer</button>`);
+  }
+  window.wtCount = () => { const c = words($('wt-ans').value); $('wt-wc').textContent = `${c} words • target 50–75` + (c >= 50 && c <= 75 ? ' ✅' : c > 75 ? ' (thoda lamba)' : ''); };
+
+  window.wtSubmit = async function () {
+    const ans = $('wt-ans').value.trim();
+    if (words(ans) < 10) return showToast('✏️ Thoda aur likho (kam se kam 10 words)');
+    const b = $('wt-sub'); b.disabled = true; b.innerHTML = '<span class="spinner"></span> Teacher check kar raha hai...';
+    try {
+      const raw = await geminiCall(`You are a kind, encouraging English writing teacher for a child (age 8-12). Be LENIENT: reward correct ideas even with small grammar slips; never be harsh.
+SOURCE TEXT (check facts against it):
+${ses.text.slice(0, 6000)}
+
+QUESTION: ${ses.qs[ses.idx]}
+CHILD'S ANSWER: ${ans}
+
+Give marks in steps of 0.25: "factual" 0-1.5 (facts correct vs source), "grammar" 0-1.5, "construction" 0-1.5 (sentence building), "clarity" 0-0.5.
+Return ONLY JSON: {"factual":n,"grammar":n,"construction":n,"clarity":n,"corrected":"child's answer with mistakes fixed","mistakes":[{"wrong":"","fix":"","why":"simple explanation"}] (max 5),"better_sentence":"one better-constructed sentence","model_answer":"one improved model answer, 50-75 words, simple English","comment":"1-2 encouraging sentences"}`, 0.2);
+      const j = parseJSON(raw);
+      const e = { answer: ans, factual: clamp(j.factual, 1.5), grammar: clamp(j.grammar, 1.5), construction: clamp(j.construction, 1.5), clarity: clamp(j.clarity, 0.5),
+        corrected: j.corrected || ans, mistakes: j.mistakes || [], better: j.better_sentence || '', model: j.model_answer || '', comment: j.comment || '' };
+      e.total = r2(e.factual + e.grammar + e.construction + e.clarity);
+      ses.evals[ses.idx] = e; renderEval();
+    } catch (err) { showToast('❌ Check nahi ho paya, dobara Submit karo'); b.disabled = false; b.innerHTML = '✅ Submit Answer'; }
+  };
+
+  function renderEval() {
+    const e = ses.evals[ses.idx], last = ses.idx === ses.qs.length - 1;
+    const row = (l, v, m) => `<div style="margin-bottom:.5rem"><div style="display:flex;justify-content:space-between;font-weight:800;font-size:.85rem"><span>${l}</span><span>${v}/${m}</span></div><div class="wt-bar"><div style="width:${v / m * 100}%"></div></div></div>`;
+    body(`<div class="wallet-title" style="font-size:1.3rem">🧑‍🏫 Teacher's Feedback</div>
+      <div class="result-score-big" style="font-size:3rem;margin:.3rem 0">${e.total} / 5</div>
+      <div class="wt-box">${row('📚 Facts', e.factual, 1.5)}${row('📝 Grammar', e.grammar, 1.5)}${row('🧱 Sentence construction', e.construction, 1.5)}${row('💡 Clarity', e.clarity, 0.5)}</div>
+      <div class="feedback-box correct" style="display:block">${esc(e.comment)}</div>
+      <div class="wt-box"><h4>Your answer</h4>${esc(e.answer)}</div>
+      <div class="wt-box"><h4>Corrected answer</h4><span class="wt-fix">${esc(e.corrected)}</span></div>
+      ${e.mistakes.length ? `<div class="wt-box"><h4>Grammar mistakes</h4>${e.mistakes.map(m => `<div style="margin-bottom:.5rem"><span class="wt-bad">${esc(m.wrong)}</span> → <span class="wt-fix">${esc(m.fix)}</span><br><span class="wt-note">${esc(m.why)}</span></div>`).join('')}</div>` : ''}
+      ${e.better ? `<div class="wt-box"><h4>Better sentence</h4>${esc(e.better)}</div>` : ''}
+      <div class="wt-box"><h4>⭐ Model answer (seekhne ke liye)</h4>${esc(e.model)}</div>
+      <button class="btn btn-primary" onclick="wtNext()">${last ? '📊 See Final Report' : 'Next Question ➡️'}</button>`);
+  }
+  window.wtNext = () => { if (ses.idx < ses.qs.length - 1) { ses.idx++; renderWrite(); } else renderReport(); };
+
+  function renderReport() {
+    const n = ses.qs.length, ev = ses.evals;
+    const total = r2(ev.reduce((a, e) => a + e.total, 0)), pct = r2(total / (n * 5) * 100);
+    const sum = k => ev.reduce((a, e) => a + e[k], 0);
+    markPractice();
+    const at = attempts();   // Learning Score ledger (separate from money)
+    at.unshift({ date: todayStr(), topic: ses.text.slice(0, 40).replace(/\s+/g, ' ') + '…', attempt: ses.attempt, pct, n,
+      facts: r2(sum('factual') / (n * 1.5) * 100), grammar: r2(sum('grammar') / (n * 1.5) * 100), constr: r2(sum('construction') / (n * 1.5) * 100), clarity: r2(sum('clarity') / (n * .5) * 100) });
+    S('ct_attempts', at.slice(0, 200));
+    ses.best = Math.max(ses.best, pct);
+    const q = tier(pct);
+    const qList = ev.map((e, i) => `<details class="wt-box"><summary style="font-weight:800;cursor:pointer">Q${i + 1}: ${e.total}/5 — ${esc(ses.qs[i]).slice(0, 70)}</summary>
+      <p style="margin-top:.5rem"><span class="wt-fix">${esc(e.corrected)}</span></p><p class="wt-note" style="margin-top:.4rem">⭐ Model: ${esc(e.model)}</p></details>`).join('');
+    let head = `<div class="wallet-title" style="font-size:1.4rem">📊 Final Report</div>
+      <div class="result-score-big" style="font-size:3rem">${total} / ${n * 5}</div>
+      <div class="result-percent">${pct}% • Attempt ${ses.attempt} • Session best: ${ses.best}%</div>`, act;
+    if (pct >= 85) {
+      launchConfetti();
+      head += `<div class="feedback-box correct">🏆 Zabardast! 85%+ — maximum reward unlock!</div>`; act = 'fin';
+    } else if (pct >= 80) {
+      head += `<div class="feedback-box partial">🥈 80%+ — ₹6 pakka! Kya ₹10 ke liye same questions dobara karna chahte ho?</div>`;
+      act = `<div class="wt-row"><button class="btn btn-invest" onclick="wtRetry()">✅ Yes, try for ₹10</button><button class="btn btn-secondary" onclick="wtFinish()">No, ₹${Math.min(6, remainingBudget())} lo</button></div>`;
+    } else {
+      head += `<div class="feedback-box wrong">Abhi 80% se kam hai. Neeche corrections aur sample answers padho 👇<br><b>Do you want to attempt the same questions again to win ₹10?</b></div>`;
+      act = `<div class="wt-row"><button class="btn btn-cash" onclick="wtRetry()">✅ Yes, retry</button><button class="btn btn-secondary" onclick="wtFinish()">No, finish</button></div>`;
+    }
+    body(head + `<div class="wt-box"><h4>Is attempt ka breakdown</h4>Facts ${r2(sum('factual'))}/${n * 1.5} • Grammar ${r2(sum('grammar'))}/${n * 1.5} • Construction ${r2(sum('construction'))}/${n * 1.5} • Clarity ${r2(sum('clarity'))}/${n * .5}</div>` + qList +
+      `<div id="wt-act">${act === 'fin' ? '' : act}</div>`);
+    if (act === 'fin') wtFinish();
+  }
+
+  window.wtRetry = () => { ses.attempt++; ses.idx = 0; ses.evals = []; renderWrite(); };   // fresh evaluation, nothing carries forward
+
+  window.wtFinish = function () {
+    if (ses.done) return; ses.done = true;
+    const want = tier(ses.best), reward = Math.min(want, remainingBudget());
+    let h = `<div class="wt-box" style="text-align:center"><h4>Session Result</h4>Highest score: <b>${ses.best}%</b> (sirf sabse high score count hota hai)</div>`;
+    if (reward > 0) {
+      ses.reward = reward;
+      h += `<div class="reward-earned-section"><div class="reward-earned-title">🎁 Reward</div><div class="reward-amount-big">₹${reward}</div>
+        ${reward < want ? '<p class="wt-note">Aaj ka parent budget kam bacha tha, isliye reward ₹' + reward + ' hua.</p>' : ''}
+        <div class="reward-choice-btns" style="margin-top:1rem"><button class="btn btn-cash" onclick="wtClaim('cash')">💵 Cash</button><button class="btn btn-invest" onclick="wtClaim('invest')">📈 Invest (virtual)</button></div></div>`;
+    } else h += `<div class="feedback-box ${want > 0 ? 'partial' : 'wrong'}">${want > 0 ? '⚠️ Aaj ka parent reward budget khatam ho gaya — kal phir milenge rewards!' : 'Is session mein reward nahi mila. Practice karte raho — agli baar pakka! 💪'}</div>`;
+    const act = $('wt-act'); if (act) act.innerHTML = h; else body(h + home());
+    if (act) act.insertAdjacentHTML('beforeend', home());
+  };
+
+  window.wtClaim = function (mode) {
+    if (ses.claimed) return; ses.claimed = true;
+    const a = ses.reward, w = loadWallet(), s = st();
+    if (mode === 'cash') { w.cash = r2(w.cash + a); } else { if (w.invested <= 0) w.lastReturnDate = new Date().toISOString(); w.invested = r2(w.invested + a); }
+    saveWallet(w);
+    addTransaction(mode === 'cash' ? 'cash_earn' : 'invest', `Writing reward (best ${ses.best}%) ${mode === 'cash' ? '— cash' : '— virtual invest'}`, a);
+    s.spent[todayStr()] = (s.spent[todayStr()] || 0) + a; saveSt(s);
+    showToast(mode === 'cash' ? `💵 ₹${a} cash wallet mein!` : `📈 ₹${a} virtual invest ho gaye!`);
+    document.querySelector('.reward-choice-btns').innerHTML = `<p style="font-weight:800">✅ Done! ₹${a} ${mode === 'cash' ? 'Cash' : 'Invested (virtual)'} mein add ho gaye.</p>`;
+  };
+
+  // ---------- Progress report ----------
+  window.wtProgress = function () {
+    const at = attempts();
+    if (!at.length) return body(`<div class="wallet-title">📈 Progress</div><p class="wt-note" style="text-align:center;padding:1.5rem">Abhi koi attempt nahi. Pehla practice karo! ✍️</p>${home()}`);
+    const avg = k => Math.round(at.reduce((a, x) => a + x[k], 0) / at.length);
+    const bar = (l, v) => `<div style="margin-bottom:.6rem"><div style="display:flex;justify-content:space-between;font-weight:800;font-size:.85rem"><span>${l}</span><span>${v}%</span></div><div class="wt-bar"><div style="width:${v}%"></div></div></div>`;
+    body(`<div class="wallet-title">📈 Progress Report</div><p class="wallet-subtitle">Learning Score history (paison se alag)</p>
+      <div class="history-summary-row"><div class="hsummary-box"><div class="hs-val">${at.length}</div><div class="hs-lbl">Attempts</div></div>
+      <div class="hsummary-box"><div class="hs-val">${avg('pct')}%</div><div class="hs-lbl">Avg</div></div>
+      <div class="hsummary-box"><div class="hs-val">${Math.max(...at.map(x => x.pct))}%</div><div class="hs-lbl">Best</div></div></div>
+      <div class="wt-box"><h4>Skill averages</h4>${bar('📚 Facts', avg('facts'))}${bar('📝 Grammar', avg('grammar'))}${bar('🧱 Construction', avg('constr'))}${bar('💡 Clarity', avg('clarity'))}</div>
+      <div class="wt-box"><h4>Recent attempts (newest first)</h4>${at.slice(0, 10).map(x => bar(`${x.date} • #${x.attempt} • ${esc(x.topic).slice(0, 22)}`, Math.round(x.pct))).join('')}</div>${home()}`);
+  };
+
+  // ---------- Parent dashboard ----------
+  window.wtParent = function () {
+    if (!pinOK) return body(`<div class="wallet-title">👨‍👩‍👧 Parent Dashboard</div><p class="wallet-subtitle">PIN daalo (pehli baar: 1234 — baad mein badal lena)</p>
+      <input type="password" id="wt-pin" inputmode="numeric" placeholder="PIN"><button class="btn btn-primary" onclick="wtPin()">Unlock 🔓</button>${home()}`);
+    const s = st(), w = loadWallet();
+    body(`<div class="wallet-title">👨‍👩‍👧 Parent Dashboard</div>
+      <div class="history-summary-row"><div class="hsummary-box"><div class="hs-val">₹${r2(w.cash)}</div><div class="hs-lbl">Cash</div></div>
+      <div class="hsummary-box"><div class="hs-val">₹${r2(w.invested)}</div><div class="hs-lbl">Invested (virtual)</div></div>
+      <div class="hsummary-box"><div class="hs-val">₹${s.spent[todayStr()] || 0}/${s.budget}</div><div class="hs-lbl">Aaj ka budget</div></div></div>
+      <div class="wt-box"><h4>Daily reward budget (₹)</h4><input type="number" id="pd-budget" value="${s.budget}" min="0"><button class="btn btn-secondary" onclick="wtParentSet('budget')">Save budget</button></div>
+      <div class="wt-box"><h4>Deposit to child's cash (₹)</h4><input type="number" id="pd-dep" min="1" placeholder="amount"><button class="btn btn-cash" onclick="wtParentSet('dep')">Deposit</button></div>
+      <div class="wt-box"><h4>Cash withdrawal / payout (₹)</h4><input type="number" id="pd-wd" min="1" placeholder="amount"><button class="btn btn-invest" onclick="wtParentSet('wd')">Pay out cash</button>
+        <p class="wt-note" style="margin-top:.5rem">Asli paise parent hi dete hain. Invested amount sirf virtual hai — pehle wallet mein "Withdraw to Cash" karo.</p></div>
+      <div class="wt-box"><h4>Change PIN</h4><input type="password" id="pd-pin" inputmode="numeric" placeholder="new PIN (4+ digits)"><button class="btn btn-secondary" onclick="wtParentSet('pin')">Update PIN</button></div>${home()}`);
+  };
+  window.wtPin = () => { if ($('wt-pin').value === st().pin) { pinOK = true; wtParent(); } else showToast('❌ Galat PIN'); };
+  window.wtParentSet = function (k) {
+    const s = st(), w = loadWallet();
+    if (k === 'budget') { s.budget = Math.max(0, parseFloat($('pd-budget').value) || 0); saveSt(s); showToast('✅ Budget set'); }
+    if (k === 'pin') { const p = $('pd-pin').value.trim(); if (p.length < 4) return showToast('PIN kam se kam 4 digits'); s.pin = p; saveSt(s); showToast('✅ PIN badal gaya'); }
+    if (k === 'dep') { const a = parseFloat($('pd-dep').value); if (!(a > 0)) return showToast('❌ Sahi amount'); w.cash = r2(w.cash + a); saveWallet(w); addTransaction('cash_earn', 'Parent deposit', a); showToast('✅ Deposit ho gaya'); }
+    if (k === 'wd') { const a = parseFloat($('pd-wd').value); if (!(a > 0)) return showToast('❌ Sahi amount'); if (a > w.cash) return showToast('❌ Cash kam hai'); w.cash = r2(w.cash - a); saveWallet(w); addTransaction('parent_payout', 'Parent payout (cash diya, minus)', a); showToast('✅ Payout record ho gaya'); }
+    wtParent();
+  };
+
+  // open the app on the new tutor mode
+  switchMode('tutor');
+})();
+</script>
 </body>
 </html>
